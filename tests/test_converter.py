@@ -65,6 +65,36 @@ class ConversionTests(unittest.TestCase):
             convert(source, "pdf", self.out)
         self.assertFalse(list(self.out.glob("*")))
 
+    def test_every_advertised_route_produces_readable_output(self):
+        from pypdfium2 import PdfDocument
+        from converter.engine import TARGETS
+
+        photo = Image.new("RGB", (64, 64), "green")
+        image_formats = {"png", "jpg", "ico", "webp", "tiff", "bmp"}
+        for suffix in image_formats:
+            photo.save(self.root / f"sample.{suffix}")
+        for suffix in ("txt", "md"):
+            (self.root / f"sample.{suffix}").write_text("Sample content", encoding="utf-8")
+        doc = Document()
+        doc.add_paragraph("Sample content")
+        doc.save(self.root / "sample.docx")
+        convert(self.root / "sample.txt", "pdf", self.root)
+        for kind, targets in TARGETS.items():
+            for target in targets:
+                with self.subTest(source=kind, target=target):
+                    output, = convert(self.root / f"sample.{kind}", target, self.out)
+                    if target in image_formats:
+                        with Image.open(output) as img:
+                            img.load()
+                            self.assertGreater(img.width, 0)
+                    elif target == "pdf":
+                        with PdfDocument(output) as pdf:
+                            self.assertGreater(len(pdf), 0)
+                    elif target == "docx":
+                        self.assertIn("Sample content", Document(output).paragraphs[0].text)
+                    else:
+                        self.assertIn("Sample content", output.read_text(encoding="utf-8"))
+
     def test_docx_text_keeps_table_in_reading_order(self):
         doc = Document()
         doc.add_heading("Tasks", level=1)

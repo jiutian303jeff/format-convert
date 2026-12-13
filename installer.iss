@@ -1,6 +1,6 @@
 ; Compile from the project root after building the PyInstaller one-folder bundle.
 #define ProductName "Format Convert"
-#define ProductVersion "1.0.0"
+#define ProductVersion "2.0.0"
 #define ProductExe "FormatConvert.exe"
 
 [Setup]
@@ -23,7 +23,7 @@ OutputDir=release
 OutputBaseFilename=Setup
 Compression=lzma2/fast
 SolidCompression=yes
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=2.0.0.0
 CloseApplications=yes
 RestartApplications=no
 

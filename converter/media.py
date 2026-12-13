@@ -115,10 +115,15 @@ def _audio(codec, options, speed, bitrate):
         if codec == "mp2":
             rates = (32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
             bitrate = max((rate for rate in rates if rate <= bitrate), default=32)
-        args += ["-b:a", f"{max(minimum, min(320, bitrate))}k", "-ac", "2",
-                 "-ar", "48000" if codec == "libopus" else "44100"]
-    elif options.get("normalize"):
-        args += ["-ar", "48000"]
+        args += ["-b:a", f"{max(minimum, min(320, bitrate))}k"]
+        args += ["-ac", str(options.get("channels") or 2)]
+        rate = options.get("sample_rate") or (48000 if codec == "libopus" else 44100)
+    else:
+        if options.get("channels"):
+            args += ["-ac", str(options["channels"])]
+        rate = options.get("sample_rate") or (48000 if options.get("normalize") else 0)
+    if rate:
+        args += ["-ar", str(rate)]
     return args
 
 
@@ -203,12 +208,13 @@ def transcode(source: Path, output: Path, options: dict) -> None:
     args = ["-abort_on", "empty_output", "-map_metadata", "-1", "-map_chapters", "-1"]
     remaining = max(0, info["duration"] - start)
     seconds = min(length or math.inf, remaining or math.inf) / speed
-    if options.get("preview"):
-        length = min(length or math.inf, 5 * speed)
     limit = int(options.get("target_bytes", 0))
     # Reserve 10% for container overhead. Try normal quality first for
     # generous limits so a large ceiling never inflates a small source.
     budget = min(100000, int(limit * 0.0072 / seconds)) if limit > 0 else 0
+    if options.get("preview"):
+        # Estimate bitrate for the full clip before shortening preview playback.
+        length = min(length or math.inf, 5 * speed)
     for attempt in range(4):
         bitrate = int(options.get("bitrate", 192))
         if budget:
@@ -294,3 +300,11 @@ def merge(sources: list[Path], output: Path, cancelled=None) -> None:
     except BaseException:
         output.unlink(missing_ok=True)
         raise
+
+
+def waveform(source, output, start, cancelled):
+    """Render only the audition interval. Bound audio before accumulating samples."""
+    args = ["-filter_complex", "[0:a:0]aformat=channel_layouts=mono,"
+            "showwavespic=s=960x200:colors=0x315de5[wave]", "-map", "[wave]",
+            "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", str(output)]
+    _run(source, args, cancelled, start, 5)

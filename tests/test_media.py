@@ -22,6 +22,21 @@ class MediaTests(unittest.TestCase):
             "-t", "2", "-c:v", "libx264", "-c:a", "aac", str(cls.source),
         ], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
+    def test_extract_mono_wav_and_reencode_mp3(self):
+        import wave
+        wav = self.root / "voice.wav"
+        transcode(self.source, wav, {"channels": 1, "sample_rate": 22050})
+        with wave.open(str(wav)) as file:
+            self.assertEqual((file.getnchannels(), file.getframerate()), (1, 22050))
+        mp3 = self.root / "voice.mp3"
+        transcode(wav, mp3, {"bitrate": 128})
+        self.assertTrue(metadata(mp3)["has_audio"])
+        from converter.media import waveform
+        wave_file = self.root / "wave.png"
+        waveform(mp3, wave_file, 0, None)
+        with Image.open(wave_file) as preview:
+            self.assertEqual(preview.size, (960, 200))
+
     def test_formats(self):
         for target in sorted(AUDIO | VIDEO):
             with self.subTest(target=target):

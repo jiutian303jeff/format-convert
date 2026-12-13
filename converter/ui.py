@@ -21,6 +21,9 @@ QWidget#window { background: #f5f7fb; }
 QFrame#card { background: white; border: 1px solid #d8e0ed; border-radius: 14px; }
 QScrollArea, QScrollArea > QWidget > QWidget, QScrollArea > QWidget { background: white; }
 QSpinBox, QDoubleSpinBox, QLineEdit { background: white; border: 1px solid #d8e0ed; border-radius: 5px; padding: 4px; }
+QSlider::groove:horizontal { height: 5px; background: #d8e0ed; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #315de5; border-radius: 2px; }
+QSlider::handle:horizontal { background: #315de5; width: 14px; margin: -5px 0; border-radius: 7px; }
 QLabel { background: transparent; }
 QLabel#title { font-size: 22px; font-weight: 700; }
 QLabel#section { font-size: 18px; font-weight: 650; }
@@ -75,6 +78,12 @@ class DropZone(QFrame):
         box.addWidget(label("Drop files here", "section"), alignment=Qt.AlignmentFlag.AlignCenter)
         box.addWidget(label("Images, audio, video and documents", "muted"), alignment=Qt.AlignmentFlag.AlignCenter)
         self.setMinimumHeight(76)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browse = browse
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.browse()
 
     def highlight(self, active):
         self.setProperty("hover", active)
@@ -113,7 +122,8 @@ class Window(QWidget):
         self.timer.timeout.connect(self.generate_preview)
         self.setObjectName("window")
         self.setWindowTitle("Format Convert — File Format Converter")
-        self.resize(1110, 780)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1110, screen.width() - 32), min(800, screen.height() - 55))
         self.setStyleSheet(STYLE)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 14, 18, 14)
@@ -131,7 +141,7 @@ class Window(QWidget):
         header.addSpacing(12)
         self.paste_btn = button("Paste Clipboard", self.paste)
         self.paste_btn.setShortcut("Ctrl+V")
-        self.paste_btn.setToolTip("Paste an image or copied files (Ctrl+V)")
+        self.paste_btn.setToolTip("Paste text, an image or copied files (Ctrl+V)")
         header.addWidget(self.paste_btn)
         self.browse_btn = button("Browse Files", self.browse)
         self.browse_btn.setShortcut("Ctrl+O")
@@ -166,7 +176,7 @@ class Window(QWidget):
         left.addWidget(self.preview, 3)
 
         self.output_card, right = card()
-        self.output_card.setMinimumWidth(310)
+        self.output_card.setMinimumWidth(330)
         self.output_card.setMaximumWidth(380)
         columns.addWidget(self.output_card)
         right.addWidget(label("Conversion settings", "section"))
@@ -192,6 +202,7 @@ class Window(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setWidget(self.options)
         single.addWidget(self.scroll, 1)
         self.reset_btn = button("Reset Settings", self.reset_options)
@@ -202,7 +213,7 @@ class Window(QWidget):
         right.addWidget(self.join_help, 1)
         right.addWidget(label("Output folder"))
         self.folder_label = label("", "muted")
-        self.folder_label.setWordWrap(True)
+        self.folder_label.setMinimumHeight(24)
         self.folder_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         right.addWidget(self.folder_label)
         row = QHBoxLayout()
@@ -250,8 +261,13 @@ class Window(QWidget):
         image = QApplication.clipboard().image()
         self.clipboard_count += 1
         path = Path(self.clipboard_dir.name) / f"Clipboard {self.clipboard_count}.png"
+        if image.isNull() and data and data.hasText():
+            path = path.with_suffix(".txt")
+            path.write_text(data.text(), encoding="utf-8")
+            self.add_files([path])
+            return
         if image.isNull() or not image.save(str(path)):
-            self.status.setText("Copy an image or files to the clipboard first.")
+            self.status.setText("Copy text, an image or files to the clipboard first.")
             return
         self.add_files([path])
 
@@ -340,7 +356,10 @@ class Window(QWidget):
 
     def update_folder(self):
         self.default_btn.setEnabled(self.custom_folder is not None)
-        self.folder_label.setText(str(self.destination() or "Converted_Files beside the first input file"))
+        folder = str(self.destination() or "Converted_Files beside the first input file")
+        self.folder_label.setText(self.folder_label.fontMetrics().elidedText(
+            folder, Qt.TextElideMode.ElideMiddle, 268))
+        self.folder_label.setToolTip(folder)
 
     def current(self):
         index = self.queue.currentRow()
@@ -381,6 +400,7 @@ class Window(QWidget):
     def select_row(self):
         path = self.current()
         self.single.setEnabled(bool(path))
+        self.reset_btn.setVisible(bool(path))
         self.target.blockSignals(True)
         self.target.clear()
         self.target.setPlaceholderText("Add files to see formats")
@@ -390,6 +410,7 @@ class Window(QWidget):
         self.target.blockSignals(False)
         self.options.load(kind(path) if path else "", self.targets.get(path, ""), self.settings.get(path, {}))
         self.scroll.verticalScrollBar().setValue(0)
+        self.reset_btn.setVisible(bool(self.options.active))
         self.apply_btn.setEnabled(len(self.paths) > 1)
         self.schedule_preview()
 
@@ -403,7 +424,8 @@ class Window(QWidget):
     def changed(self):
         path = self.current()
         if path:
-            if self.sender() == self.options and self.options.fields["remove_bg"].isChecked() and not self.settings[path].get("remove_bg") and self.targets[path] in {"jpg", "bmp", "pdf"}:
+            cutout = self.options.values().get("remove_bg") and not self.settings[path].get("remove_bg")
+            if cutout and self.targets[path] in {"jpg", "bmp", "pdf"}:
                 self.settings[path].update(self.options.values())
                 self.target.setCurrentText("PNG")
                 return
@@ -476,7 +498,7 @@ class Window(QWidget):
                 self.preview.clear(job.error)
             else:
                 self.preview_folder = job.folder
-                self.preview.show_pair(job.source, job.output, job.sample, job.settings.get("start", 0))
+                self.preview.show_pair(job.source, job.output, job.sample, job.settings.get("start", 0), job.waves)
         if job.folder is not self.preview_folder and job.folder:
             job.folder.cleanup()
         job.deleteLater()

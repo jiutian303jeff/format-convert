@@ -269,12 +269,13 @@ class Preview(QWidget):
         self.release()
         self.message.setText(message)
 
-    def show_pair(self, source: Path, output: Path, sample: bool = False, start=0):
+    def show_pair(self, source: Path, output: Path, sample: bool = False, start=0, waves=None):
         from .engine import kind, media_route
         from .images import TARGETS
 
         self.release()
         self.paths = (Path(source), Path(output))
+        self.waves = waves or {}
         self.sample = sample
         self.start_ms = round(start * 1000)
         kinds = [kind(path) for path in self.paths]
@@ -386,7 +387,13 @@ class Preview(QWidget):
             return
         if path.suffix.lower()[1:] in AUDIO:
             self.stack.setCurrentWidget(self.message)
-            self.message.setText(f"♫   {self.mode.currentText()} audio · {path.suffix[1:].upper()}")
+            if index in self.waves:
+                pixmap = QPixmap(str(self.waves[index]))
+                self.message.setPixmap(pixmap.scaled(
+                    self.stack.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation))
+            else:
+                self.message.setText(f"{self.mode.currentText()} audio · {path.suffix[1:].upper()}")
         else:
             self.stack.setCurrentWidget(self.video)
         self.player.setSource(QUrl.fromLocalFile(str(path.absolute())))

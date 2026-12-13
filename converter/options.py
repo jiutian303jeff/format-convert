@@ -1,7 +1,7 @@
 """Per-file settings shared by the preview and final encoder."""
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QLineEdit, QSpinBox, QWidget,
+    QCheckBox, QComboBox, QHBoxLayout, QSlider, QDoubleSpinBox, QFormLayout, QLineEdit, QSpinBox, QWidget,
 )
 from . import images, media
 from .engine import media_route
@@ -21,6 +21,7 @@ class Options(QWidget):
         self.active = set()
         self.loading = True
         self.number("quality", "Quality", 1, 100, 90, " %")
+        self.check("remove_bg", "Remove background")
         self.number("limit", "Max size", 0, 100000, 0, " MB", True)
         self.number("bitrate", "Audio bitrate", 32, 320, 192, " kbps")
         self.number("width", "Width", 0, 16384, 0, " px")
@@ -30,6 +31,8 @@ class Options(QWidget):
         self.number("duration", "Duration", 0, 864000, 0, " s", True)
         self.number("speed", "Speed", 0.5, 2, 1, "×", True)
         self.number("volume", "Volume", 0, 300, 100, " %")
+        self.choice("channels", "Channels", ["Automatic", "Mono", "Stereo"])
+        self.choice("sample_rate", "Sample rate", ["Automatic", "22050", "44100", "48000"])
         self.check("normalize", "Normalize audio")
         self.check("mute", "Remove audio")
         rotation = QComboBox()
@@ -37,7 +40,6 @@ class Options(QWidget):
         self.add("rotate", "Rotate", rotation, 0, rotation.currentIndexChanged)
         self.check("flip", "Flip horizontally")
         self.check("grayscale", "Grayscale")
-        self.check("remove_bg", "Remove background")
         for key, caption, example in [
             ("background", "Background", "#FFFFFF or blank"),
             ("crop", "Crop box", "x1,y1,x2,y2"),
@@ -56,7 +58,21 @@ class Options(QWidget):
         self.defaults[key] = default
         field.setAccessibleName(caption or field.text())
         signal.connect(self.edited)
-        if caption:
+        if key == "quality":
+            line = QHBoxLayout()
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setAccessibleName("Quality")
+            slider.setRange(1, 100)
+            slider.setValue(default)
+            slider.valueChanged.connect(field.setValue)
+            field.valueChanged.connect(slider.setValue)
+            line.addWidget(slider, 1)
+            line.addWidget(field)
+            self.quality_row = QWidget()
+            line.setContentsMargins(0, 0, 0, 0)
+            self.quality_row.setLayout(line)
+            self.form.addRow(caption, self.quality_row)
+        elif caption:
             self.form.addRow(caption, field)
         else:
             self.form.addRow(field)
@@ -72,6 +88,11 @@ class Options(QWidget):
         if key in {"width", "height", "duration", "limit", "fps"}:
             field.setSpecialValueText("Automatic" if key != "limit" else "No limit")
         self.add(key, title, field, default, field.valueChanged)
+
+    def choice(self, key, title, values):
+        field = QComboBox()
+        field.addItems(values)
+        self.add(key, title, field, 0, field.currentIndexChanged)
 
     def check(self, key, title):
         field = QCheckBox(title)
@@ -89,7 +110,9 @@ class Options(QWidget):
             if target != "png":
                 active.add("limit")
             if target not in {"png", "gif"}:
-                active.update(("volume", "normalize"))
+                active.update(("volume", "normalize", "channels"))
+                if target in {"wav", "mp3", "aiff", "flac", "aac", "m4a"}:
+                    active.add("sample_rate")
                 if target not in {"wav", "flac", "aiff"}:
                     active.add("bitrate")
             if target in media.VIDEO or target == "png":
@@ -107,14 +130,14 @@ class Options(QWidget):
                 active.add("quality")
         self.active = active
         for key, field in self.fields.items():
-            self.form.setRowVisible(field, key in active)
+            self.form.setRowVisible(self.quality_row if key == "quality" else field, key in active)
             value = settings.get(key, self.defaults[key])
             if isinstance(field, QCheckBox):
                 field.setChecked(value)
             elif isinstance(field, QLineEdit):
                 field.setText(value)
             elif isinstance(field, QComboBox):
-                field.setCurrentIndex(value // 90)
+                field.setCurrentIndex(value // 90 if key == "rotate" else value)
             else:
                 field.setValue(value)
         self.loading = False
@@ -128,7 +151,7 @@ class Options(QWidget):
             elif isinstance(field, QLineEdit):
                 values[key] = field.text().strip()
             elif isinstance(field, QComboBox):
-                values[key] = field.currentIndex() * 90
+                values[key] = field.currentIndex() * (90 if key == "rotate" else 1)
             else:
                 values[key] = field.value()
         return values
@@ -137,6 +160,8 @@ class Options(QWidget):
 def prepare(values):
     settings = values.copy()
     settings["target_bytes"] = int(settings.pop("limit", 0) * 1_000_000)
+    if "sample_rate" in settings:
+        settings["sample_rate"] = (0, 22050, 44100, 48000)[settings["sample_rate"]]
     if settings.get("crop"):
         parts = settings["crop"].split(",")
         if len(parts) != 4 or not all(part.strip().isdigit() for part in parts):

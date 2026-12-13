@@ -18,7 +18,7 @@ def describe(error):
         return "Save the text as UTF-8 or UTF-16 and try again."
     if isinstance(error, ValueError):
         detail = str(error)
-        if detail.startswith("Image conversion failed"):
+        if detail.startswith(("Image conversion failed", "Cannot open image", "unknown color specifier")):
             return "Check the image format and settings."
         return detail
     return "Check the file format, password protection and available disk space."
@@ -31,6 +31,7 @@ class PreviewJob(QThread):
         self.folder = None
         self.error = ""
         self.obsolete = False
+        self.waves = {}
         self.sample = media_route(kind(source), target)
 
     def run(self):
@@ -39,6 +40,15 @@ class PreviewJob(QThread):
             settings = prepare(self.settings)
             settings.update(preview=True, cancelled=self.isInterruptionRequested)
             self.output, = convert(self.source, self.target, self.folder.name, settings)
+            for index, path in enumerate((self.source, self.output)):
+                if kind(path) in media.AUDIO:
+                    wave = Path(self.folder.name) / f"wave-{index}.png"
+                    start = settings.get("start", 0) if index == 0 else 0
+                    try:
+                        media.waveform(path, wave, start, self.isInterruptionRequested)
+                    except (ValueError, OSError):
+                        continue  # Playback can still work without a waveform.
+                    self.waves[index] = wave
         except Exception as error:
             self.error = describe(error)
 

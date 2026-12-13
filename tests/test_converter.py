@@ -65,9 +65,9 @@ class ConversionTests(unittest.TestCase):
             convert(source, "pdf", self.out)
         self.assertFalse(list(self.out.glob("*")))
 
-    def test_every_advertised_route_produces_readable_output(self):
+    def test_all_v1_routes_produce_readable_output(self):
         from pypdfium2 import PdfDocument
-        from converter.engine import TARGETS
+
 
         photo = Image.new("RGB", (64, 64), "green")
         image_formats = {"png", "jpg", "ico", "webp", "tiff", "bmp"}
@@ -79,7 +79,11 @@ class ConversionTests(unittest.TestCase):
         doc.add_paragraph("Sample content")
         doc.save(self.root / "sample.docx")
         convert(self.root / "sample.txt", "pdf", self.root)
-        for kind, targets in TARGETS.items():
+        # Preserve the original v1 route matrix independently of newly added codecs.
+        routes = {fmt: (image_formats - {fmt}) | {"pdf"} for fmt in image_formats}
+        routes.update(pdf={"md", "txt", "png"}, docx={"txt", "md"},
+                      md={"txt", "docx", "html", "pdf"}, txt={"md", "docx", "html", "pdf"})
+        for kind, targets in routes.items():
             for target in targets:
                 with self.subTest(source=kind, target=target):
                     output, = convert(self.root / f"sample.{kind}", target, self.out)

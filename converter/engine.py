@@ -5,13 +5,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageOps
+from . import images, media
 
 from .documents import write_document
 
-IMAGES = {"png", "jpg", "webp", "bmp", "ico", "tiff"}
-ALIASES = {"jpeg": "jpg", "tif": "tiff", "markdown": "md"}
-TARGETS = {fmt: (IMAGES | {"pdf"}) - {fmt} for fmt in IMAGES}
+ALIASES = {"jpeg": "jpg", "jfif": "jpg", "tif": "tiff", "markdown": "md"}
+TARGETS = {key: set(values) for key, values in images.TARGETS.items()}
+for suffix, targets in media.TARGETS.items():
+    TARGETS.setdefault(suffix, set()).update(targets)
 TARGETS.update({
     "pdf": {"md", "txt", "png"},
     "md": {"docx", "html", "pdf", "txt"},
@@ -35,24 +36,8 @@ def common_targets(paths):
     return sorted(set.intersection(*choices)) if choices else []
 
 
-def _image(source, output, target):
-    with Image.open(source) as original:
-        if getattr(original, "n_frames", 1) > 1:
-            raise ConversionError("This image contains multiple frames. Export a single frame first.")
-        img = ImageOps.exif_transpose(original).convert("RGBA")
-        if target in {"jpg", "pdf", "bmp"}:
-            matte = Image.new("RGB", img.size, "white")
-            matte.paste(img, mask=img.getchannel("A"))
-            img = matte
-        if target == "ico":
-            # Contain the artwork within a square so wide images keep their shape.
-            size = 256
-            scaled = ImageOps.contain(img, (size, size), Image.Resampling.LANCZOS)
-            tile = Image.new("RGBA", (size, size))
-            tile.paste(scaled, ((size - scaled.width) // 2, (size - scaled.height) // 2))
-            img = tile
-        options = {"quality": 92} if target in {"jpg", "webp"} else {}
-        img.save(output, **options)
+def media_route(source_type, target):
+    return target in media.TARGETS.get(source_type, ()) and target not in images.TARGETS.get(source_type, ())
 
 
 def _pdf(source, stage, target):
@@ -107,8 +92,9 @@ def _publish(staged, destination):
             continue
 
 
-def convert(source, target, destination):
+def convert(source, target, destination, options=None):
     """Convert one file, staging every page before publishing any output."""
+    options = options or {}
     source, destination = Path(source), Path(destination)
     source_type = kind(source)
     if target not in TARGETS.get(source_type, set()):
@@ -120,12 +106,19 @@ def convert(source, target, destination):
         output = stage / f"{source.stem}.{target}"
         if source_type == "pdf":
             staged = _pdf(source, stage, target)
-        elif source_type in IMAGES:
-            _image(source, output, target)
+        elif media_route(source_type, target):
+            media.transcode(source, output, options)
+            staged = [output]
+        elif source_type in images.TARGETS:
+            images.write_image(source, output, options)
             staged = [output]
         else:
             write_document(source, source_type, output, target)
             staged = [output]
+        if options.get("cancelled", lambda: False)():
+            raise ConversionError("Conversion cancelled.")
+        if not staged or any(not file.stat().st_size for file in staged):
+            raise ConversionError("The converter returned an empty file.")
         try:
             for file in staged:
                 published.append(_publish(file, destination))

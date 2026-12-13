@@ -1,36 +1,43 @@
 """Desktop interface. Only the worker thread performs conversions."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QStandardPaths, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame,
+    QAbstractItemView, QCheckBox, QScrollArea, QSizePolicy, QApplication, QComboBox, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
     QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
-from .engine import ConversionError, EXTENSIONS, TARGETS, common_targets, convert, kind
+from . import images, media
+from .engine import EXTENSIONS, TARGETS, kind
+from .jobs import Batch, PreviewJob
+from .options import Options
+from .preview import Preview
 
 STYLE = """
-QWidget { color: #172e2a; }
-QWidget#window { background: #f3f6f3; }
-QFrame#card { background: white; border: 1px solid #cfdbd4; border-radius: 14px; }
+QWidget { color: #18233d; }
+QWidget#window { background: #f5f7fb; }
+QFrame#card { background: white; border: 1px solid #d8e0ed; border-radius: 14px; }
+QScrollArea, QScrollArea > QWidget > QWidget, QScrollArea > QWidget { background: white; }
+QSpinBox, QDoubleSpinBox, QLineEdit { background: white; border: 1px solid #d8e0ed; border-radius: 5px; padding: 4px; }
 QLabel { background: transparent; }
-QLabel#title { font-size: 26px; font-weight: 700; }
+QLabel#title { font-size: 22px; font-weight: 700; }
 QLabel#section { font-size: 18px; font-weight: 650; }
-QLabel#muted { color: #50675d; }
-QFrame#drop { background: #eff8f1; border: 2px dashed #87b898; border-radius: 12px; }
-QFrame#drop[hover="true"] { background: #d4f3df; border-color: #18744e; }
-QPushButton, QComboBox { background: white; border: 1px solid #b9c9be; border-radius: 7px; padding: 7px 12px; }
-QPushButton:hover, QComboBox:hover { background: #edf5ef; border-color: #508769; }
-QPushButton#primary { background: #176643; color: white; font-weight: 650; padding: 11px; }
-QPushButton#primary:hover { background: #105537; }
-QPushButton:disabled, QPushButton#primary:disabled, QComboBox:disabled { color: #64746b; background: #e5ebe6; border-color: #d6e0d9; }
-QPushButton:focus, QComboBox:focus, QListWidget:focus { border: 2px solid #216c51; }
-QListWidget, QPlainTextEdit { background: #fbfcfa; border: 1px solid #d7e1d9; border-radius: 7px; padding: 5px; }
+QLabel#muted { color: #50607b; }
+QFrame#drop { background: #f1f5ff; border: 2px dashed #8eaaf4; border-radius: 12px; }
+QFrame#drop[hover="true"] { background: #dde8ff; border-color: #315de5; }
+QPushButton, QComboBox { background: white; border: 1px solid #d8e0ed; border-radius: 7px; padding: 7px 12px; }
+QPushButton:hover, QComboBox:hover { background: #f1f5ff; border-color: #8eaaf4; }
+QPushButton#primary { background: #315de5; color: white; font-weight: 650; padding: 11px; }
+QPushButton#primary:hover { background: #2549bd; }
+QPushButton:disabled, QPushButton#primary:disabled, QComboBox:disabled { color: #64746b; background: #ebeff6; border-color: #d6e0d9; }
+QPushButton:focus, QComboBox:focus, QListWidget:focus { border: 2px solid #315de5; }
+QListWidget, QPlainTextEdit { background: #fafbfe; border: 1px solid #d8e0ed; border-radius: 7px; padding: 5px; }
 QListWidget::item { padding: 4px; }
-QListWidget::item:selected { background: #d7eee0; color: #143e2b; }
-QProgressBar { background: #dce6de; border: 0; border-radius: 3px; max-height: 6px; }
-QProgressBar::chunk { background: #2f9361; border-radius: 3px; }
+QListWidget::item:selected { background: #dde8ff; color: #1b3c9c; }
+QProgressBar { background: #ebeff6; border: 0; border-radius: 3px; max-height: 6px; }
+QProgressBar::chunk { background: #315de5; border-radius: 3px; }
 """
 
 
@@ -51,7 +58,7 @@ def card():
     frame = QFrame()
     frame.setObjectName("card")
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setContentsMargins(14, 12, 14, 12)
     layout.setSpacing(8)
     return frame, layout
 
@@ -66,8 +73,8 @@ class DropZone(QFrame):
         box = QVBoxLayout(self)
         box.setAlignment(Qt.AlignmentFlag.AlignCenter)
         box.addWidget(label("Drop files here", "section"), alignment=Qt.AlignmentFlag.AlignCenter)
-        box.addWidget(button("Browse Files", browse), alignment=Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumHeight(102)
+        box.addWidget(label("Images, audio, video and documents", "muted"), alignment=Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumHeight(76)
 
     def highlight(self, active):
         self.setProperty("hover", active)
@@ -89,133 +96,166 @@ class DropZone(QFrame):
         event.acceptProposedAction()
 
 
-class Batch(QThread):
-    started_file = pyqtSignal(str)
-    result = pyqtSignal(int, bool, str)
-
-    def __init__(self, paths, target, destination):
-        super().__init__()
-        self.paths, self.target, self.destination = paths, target, destination
-
-    def run(self):
-        for index, path in enumerate(self.paths, 1):
-            self.started_file.emit(path.name)
-            try:
-                outputs = convert(path, self.target, self.destination)
-                detail = outputs[0].name
-                if len(outputs) > 1:
-                    detail += f" through {outputs[-1].name} ({len(outputs)} pages)"
-                self.result.emit(index, True, f"Success · {path.name} → {detail}")
-            except Exception as error:
-                # Translate library and system errors here so OS language never leaks into the UI.
-                if isinstance(error, ConversionError):
-                    detail = str(error)
-                elif isinstance(error, PermissionError):
-                    detail = "Access denied. Check folder permissions and close files in use."
-                elif isinstance(error, FileNotFoundError):
-                    detail = "The file or folder is unavailable."
-                elif isinstance(error, UnicodeError):
-                    detail = "Save the text as UTF-8 or UTF-16 and try again."
-                else:
-                    detail = "The file could not be converted. Check its format, password protection, and available disk space."
-                self.result.emit(index, False, f"Failed · {path.name} — {detail}")
-
-
 class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.paths = []
+        self.targets = {}
+        self.settings = {}
         self.custom_folder = self.last_folder = self.worker = None
-        self.successes = 0
+        self.preview_job = self.preview_folder = None
+        self.clipboard_dir = TemporaryDirectory(prefix="format-paste-", ignore_cleanup_errors=True)
+        self.clipboard_count = 0
+        self.failed = []
+        self.closing = False
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.generate_preview)
         self.setObjectName("window")
         self.setWindowTitle("Format Convert — File Format Converter")
-        self.resize(920, 680)
+        self.resize(1110, 780)
         self.setStyleSheet(STYLE)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(22, 18, 22, 18)
+        outer.setContentsMargins(18, 14, 18, 14)
         outer.setSpacing(12)
         header = QHBoxLayout()
         mark = QLabel()
-        mark.setPixmap(QApplication.windowIcon().pixmap(42, 42))
+        mark.setPixmap(QApplication.windowIcon().pixmap(36, 36))
         header.addWidget(mark)
-        header.addSpacing(4)
         header.addWidget(label("Format Convert", "title"))
         header.addStretch()
+        self.preview_toggle = QCheckBox("Show preview")
+        self.preview_toggle.setChecked(True)
+        self.preview_toggle.toggled.connect(self.toggle_preview)
+        header.addWidget(self.preview_toggle)
+        header.addSpacing(12)
+        self.paste_btn = button("Paste Clipboard", self.paste)
+        self.paste_btn.setShortcut("Ctrl+V")
+        self.paste_btn.setToolTip("Paste an image or copied files (Ctrl+V)")
+        header.addWidget(self.paste_btn)
+        self.browse_btn = button("Browse Files", self.browse)
+        self.browse_btn.setShortcut("Ctrl+O")
+        header.addWidget(self.browse_btn)
         outer.addLayout(header)
+
         columns = QHBoxLayout()
         columns.setSpacing(12)
-        outer.addLayout(columns, 3)
-
+        outer.addLayout(columns, 1)
         self.input_card, left = card()
-        columns.addWidget(self.input_card, 3)
-        left.addWidget(label("Input files", "section"))
+        columns.addWidget(self.input_card, 1)
         self.drop = DropZone(self.browse)
         self.drop.dropped.connect(self.add_files)
         left.addWidget(self.drop)
         row = QHBoxLayout()
-        self.count = label("0 files in queue", "muted")
+        self.count = label("Files", "section")
         row.addWidget(self.count)
         row.addStretch()
         self.remove_btn = button("Remove", self.remove_selected)
+        self.clear_btn = button("Clear", self.clear_queue)
         row.addWidget(self.remove_btn)
+        row.addWidget(self.clear_btn)
         left.addLayout(row)
         self.queue = QListWidget()
         self.queue.setAccessibleName("Input file queue")
         self.queue.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.queue.currentRowChanged.connect(self.select_row)
         self.queue.itemSelectionChanged.connect(self.selection_changed)
+        self.queue.setMinimumHeight(65)
         left.addWidget(self.queue, 1)
+        self.preview = Preview()
+        left.addWidget(self.preview, 3)
 
         self.output_card, right = card()
-        columns.addWidget(self.output_card, 2)
+        self.output_card.setMinimumWidth(310)
+        self.output_card.setMaximumWidth(380)
+        columns.addWidget(self.output_card)
         right.addWidget(label("Conversion settings", "section"))
-        right.addSpacing(3)
-        right.addWidget(label("Convert To"))
+        self.operation = QComboBox()
+        self.operation.setAccessibleName("Batch operation")
+        self.operation.currentIndexChanged.connect(self.operation_changed)
+        right.addWidget(self.operation)
+        self.single = QWidget()
+        single = QVBoxLayout(self.single)
+        single.setContentsMargins(0, 0, 0, 0)
+        single.addWidget(label("Convert To"))
+        row = QHBoxLayout()
         self.target = QComboBox()
         self.target.setAccessibleName("Convert To")
-        self.target.setPlaceholderText("Add files to see formats")
-        right.addWidget(self.target)
-        right.addSpacing(5)
+        self.target.currentTextChanged.connect(self.change_target)
+        row.addWidget(self.target, 1)
+        self.apply_btn = button("Apply to All", self.apply_all)
+        self.apply_btn.setToolTip("Apply this format and these settings to all compatible files")
+        row.addWidget(self.apply_btn)
+        single.addLayout(row)
+        self.options = Options()
+        self.options.changed.connect(self.changed)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidget(self.options)
+        single.addWidget(self.scroll, 1)
+        self.reset_btn = button("Reset Settings", self.reset_options)
+        single.addWidget(self.reset_btn)
+        right.addWidget(self.single, 1)
+        self.join_help = label("Files will be combined in queue order using their original content.", "muted")
+        self.join_help.setWordWrap(True)
+        right.addWidget(self.join_help, 1)
         right.addWidget(label("Output folder"))
         self.folder_label = label("", "muted")
         self.folder_label.setWordWrap(True)
+        self.folder_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         right.addWidget(self.folder_label)
-        folders = QHBoxLayout()
-        folders.addWidget(button("Choose Folder", self.choose_folder))
-        self.reset_btn = button("Use Default", self.reset_folder)
-        folders.addWidget(self.reset_btn)
-        folders.addStretch()
-        right.addLayout(folders)
-        right.addStretch()
+        row = QHBoxLayout()
+        row.addWidget(button("Choose Folder", self.choose_folder))
+        self.default_btn = button("Use Default", self.reset_folder)
+        row.addWidget(self.default_btn)
+        right.addLayout(row)
         self.start_btn = button("Convert Files", self.start)
         self.start_btn.setObjectName("primary")
         right.addWidget(self.start_btn)
 
-        panel, activity = card()
-        outer.addWidget(panel, 2)
+        panel, bottom = card()
+        outer.addWidget(panel)
         row = QHBoxLayout()
-        row.addWidget(label("Activity", "section"))
-        row.addStretch()
+        self.status = label("Ready", "muted")
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.status, 1)
+        self.retry_btn = button("Retry Failed", lambda: self.start(retry=True))
+        self.retry_btn.hide()
+        row.addWidget(self.retry_btn)
+        self.cancel_btn = button("Cancel", self.cancel)
+        self.cancel_btn.hide()
+        row.addWidget(self.cancel_btn)
         self.open_btn = button("Open Output Folder", self.open_folder)
         self.open_btn.setEnabled(False)
         row.addWidget(self.open_btn)
-        activity.addLayout(row)
+        bottom.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setValue(0)
+        bottom.addWidget(self.progress)
         self.log = QPlainTextEdit()
         self.log.setAccessibleName("Conversion activity log")
         self.log.setReadOnly(True)
         self.log.setPlaceholderText("Conversion results appear here.")
-        activity.addWidget(self.log, 1)
-        self.status = label("Ready", "muted")
-        self.status.setWordWrap(True)
-        activity.addWidget(self.status)
-        self.progress = QProgressBar()
-        self.progress.setAccessibleName("Batch progress")
-        self.progress.setTextVisible(False)
-        self.progress.setValue(0)
-        activity.addWidget(self.progress)
+        self.log.setFixedHeight(55)
+        bottom.addWidget(self.log)
         self.refresh()
 
+    def paste(self):
+        data = QApplication.clipboard().mimeData()
+        if data and data.hasUrls():
+            self.add_files([Path(u.toLocalFile()) for u in data.urls() if u.isLocalFile()])
+            return
+        image = QApplication.clipboard().image()
+        self.clipboard_count += 1
+        path = Path(self.clipboard_dir.name) / f"Clipboard {self.clipboard_count}.png"
+        if image.isNull() or not image.save(str(path)):
+            self.status.setText("Copy an image or files to the clipboard first.")
+            return
+        self.add_files([path])
+
     def browse(self):
-        # Qt's English widget dialogs avoid localized Windows dialog controls.
         formats = " ".join("*." + ext for ext in EXTENSIONS)
         files, _ = QFileDialog.getOpenFileNames(
             self, "Browse Files", "", f"Supported files ({formats});;All files (*)",
@@ -224,23 +264,56 @@ class Window(QWidget):
         self.add_files([Path(p) for p in files])
 
     def add_files(self, files):
+        if self.worker or not files:
+            return
+        first = len(self.paths)
         for path in files:
-            if not path.is_file() or kind(path) not in TARGETS:
+            path = Path(path).absolute()
+            if path.is_dir():
+                try:
+                    self.add_files(sorted(p for p in path.iterdir() if p.is_file() and kind(p) in TARGETS))
+                except OSError:
+                    self.log.appendPlainText("Skipped · Unable to read folder.")
+                continue
+            fmt = kind(path)
+            if not path.is_file() or fmt not in TARGETS:
                 self.log.appendPlainText(f"Skipped · {path.name} — Choose a supported file.")
-            elif path not in self.paths:
+            elif path not in self.targets:
                 self.paths.append(path)
-                item = QListWidgetItem(f"{path.name}   ·   {kind(path).upper()}")
+                choices = TARGETS[fmt]
+                preferred = ["mp3", "mp4", "png", "jpg", "pdf", "txt"]
+                if fmt == "gif":
+                    preferred.insert(0, "webp")
+                self.targets[path] = next((v for v in preferred if v != fmt and v in choices), sorted(choices)[0])
+                self.settings[path] = {}
+                item = QListWidgetItem()
                 item.setToolTip(str(path))
                 self.queue.addItem(item)
+                self.update_item(path)
         self.refresh()
+        if first < len(self.paths):
+            self.queue.setCurrentRow(first)
+
+    def update_item(self, path):
+        item = self.queue.item(self.paths.index(path))
+        item.setText(f"{path.name}     →     {self.targets[path].upper()}")
 
     def selection_changed(self):
         self.remove_btn.setEnabled(bool(self.queue.selectedItems()))
 
+    def clear_queue(self):
+        self.queue.selectAll()
+        self.remove_selected()
+
     def remove_selected(self):
-        for i in sorted((self.queue.row(x) for x in self.queue.selectedItems()), reverse=True):
-            self.queue.takeItem(i)
-            self.paths.pop(i)
+        rows = sorted((self.queue.row(x) for x in self.queue.selectedItems()), reverse=True)
+        self.queue.blockSignals(True)
+        for index in rows:
+            self.queue.takeItem(index)
+            path = self.paths.pop(index)
+            del self.settings[path], self.targets[path]
+        self.queue.blockSignals(False)
+        self.queue.setCurrentRow(0 if self.paths else -1)
         self.refresh()
 
     def choose_folder(self):
@@ -250,75 +323,233 @@ class Window(QWidget):
         )
         if path:
             self.custom_folder = Path(path)
-            self.refresh()
+            self.update_folder()
 
     def reset_folder(self):
         self.custom_folder = None
-        self.refresh()
+        self.update_folder()
 
     def destination(self):
         if self.custom_folder:
             return self.custom_folder
         if self.paths:
-            return self.paths[0].parent / "Converted_Files"
-        return None
+            parent = self.paths[0].parent
+            if parent == Path(self.clipboard_dir.name):
+                parent = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation))
+            return parent / "Converted_Files"
+
+    def update_folder(self):
+        self.default_btn.setEnabled(self.custom_folder is not None)
+        self.folder_label.setText(str(self.destination() or "Converted_Files beside the first input file"))
+
+    def current(self):
+        index = self.queue.currentRow()
+        return self.paths[index] if 0 <= index < len(self.paths) else None
 
     def refresh(self):
-        previous = self.target.currentText().lower()
-        choices = common_targets(self.paths)
-        self.target.clear()
-        self.target.addItems([s.upper() for s in choices])
-        if choices:
-            self.target.setCurrentIndex(choices.index(previous) if previous in choices else 0)
-        self.target.setEnabled(bool(choices))
-        self.start_btn.setEnabled(bool(choices))
-        self.count.setText(f"{len(self.paths)} {'file' if len(self.paths) == 1 else 'files'} in queue")
+        self.count.setText(f"Files ({len(self.paths)})")
         self.selection_changed()
-        self.reset_btn.setEnabled(self.custom_folder is not None)
-        self.folder_label.setText(str(self.destination() or "Converted_Files beside the first input file"))
-        empty = bool(self.paths) and not choices
-        self.target.setPlaceholderText("No common format" if empty else "Add files to see formats")
-        self.status.setText("These files have no common output format. Remove files to split the batch." if empty else "Ready")
+        self.clear_btn.setEnabled(bool(self.paths))
+        self.start_btn.setEnabled(bool(self.paths))
+        self.update_folder()
+        self.failed.clear()
+        self.retry_btn.hide()
+        self.operation.blockSignals(True)
+        self.operation.clear()
+        self.operation.addItem("Convert individually", "")
+        if len(self.paths) > 1:
+            types = {kind(p) for p in self.paths}
+            if types <= images.TARGETS.keys():
+                for title, mode in [("Combine into one PDF", "pdf"), ("Create animated GIF", "gif"),
+                                    ("Stitch horizontally", "horizontal"), ("Stitch vertically", "vertical")]:
+                    self.operation.addItem(title, mode)
+            if types <= media.VIDEO:
+                self.operation.addItem("Join videos into MP4", "mp4")
+            if types <= (media.VIDEO | media.AUDIO):
+                self.operation.addItem("Join audio into MP3", "mp3")
+        self.operation.blockSignals(False)
+        self.operation.setVisible(self.operation.count() > 1)
+        self.operation_changed()
 
-    def start(self):
-        if self.worker or not self.target.currentText():
-            return
-        self.last_folder = self.destination()
-        self.successes = 0
-        self.open_btn.setEnabled(False)
-        self.progress.setRange(0, len(self.paths))
-        self.progress.setValue(0)
-        self.input_card.setEnabled(False)
-        self.output_card.setEnabled(False)
+    def operation_changed(self):
+        combined = bool(self.operation.currentData())
+        self.single.setVisible(not combined)
+        self.join_help.setVisible(combined)
+        self.start_btn.setText("Combine Files" if combined else "Convert Files")
+        self.select_row()
+
+    def select_row(self):
+        path = self.current()
+        self.single.setEnabled(bool(path))
+        self.target.blockSignals(True)
+        self.target.clear()
+        self.target.setPlaceholderText("Add files to see formats")
+        if path:
+            self.target.addItems(sorted(v.upper() for v in TARGETS[kind(path)]))
+            self.target.setCurrentText(self.targets[path].upper())
+        self.target.blockSignals(False)
+        self.options.load(kind(path) if path else "", self.targets.get(path, ""), self.settings.get(path, {}))
+        self.scroll.verticalScrollBar().setValue(0)
+        self.apply_btn.setEnabled(len(self.paths) > 1)
+        self.schedule_preview()
+
+    def change_target(self, text):
+        path = self.current()
+        if path and text:
+            self.targets[path] = text.lower()
+            self.update_item(path)
+            self.select_row()
+
+    def changed(self):
+        path = self.current()
+        if path:
+            if self.sender() == self.options and self.options.fields["remove_bg"].isChecked() and not self.settings[path].get("remove_bg") and self.targets[path] in {"jpg", "bmp", "pdf"}:
+                self.settings[path].update(self.options.values())
+                self.target.setCurrentText("PNG")
+                return
+            self.settings[path].update(self.options.values())
+            self.schedule_preview()
+
+    def reset_options(self):
+        self.settings[self.current()] = {}
+        self.select_row()
+
+    def apply_all(self):
         target = self.target.currentText().lower()
-        self.log.appendPlainText(f"Converting to {target.upper()} in {self.last_folder}")
-        self.worker = Batch(tuple(self.paths), target, self.last_folder)
-        self.worker.started_file.connect(lambda name: self.status.setText(f"Converting {name}"))
+        count = 0
+        for path in self.paths:
+            if target in TARGETS[kind(path)]:
+                self.targets[path] = target
+                self.settings[path] = self.options.values()
+                self.update_item(path)
+                count += 1
+        self.status.setText(f"Applied settings to {count} of {len(self.paths)} files.")
+        self.select_row()
+
+    def toggle_preview(self, visible):
+        self.preview.setVisible(visible)
+        self.schedule_preview()
+
+    def discard_preview(self):
+        self.timer.stop()
+        if self.preview_job:
+            self.preview_job.obsolete = True
+            self.preview_job.requestInterruption()
+        self.preview.release()
+        if self.preview_folder:
+            self.preview_folder.cleanup()
+            self.preview_folder = None
+
+    def schedule_preview(self):
+        self.discard_preview()
+        path = self.current()
+        if self.worker or not self.preview_toggle.isChecked():
+            return
+        if not path:
+            self.preview.clear("Select a file to compare the original and converted versions.")
+        elif self.operation.currentData():
+            self.preview.clear("Switch to individual conversion to preview a file.")
+        elif kind(path) not in images.TARGETS and kind(path) not in media.TARGETS:
+            self.preview.clear("Preview is available for images, audio and video.")
+        elif self.targets[path] == "pdf":
+            self.preview.clear("PDF preview is unavailable.")
+        else:
+            self.preview.clear("Preparing preview…")
+            self.timer.start(380)
+
+    def generate_preview(self):
+        if self.preview_job:
+            self.timer.start(125)
+            return
+        path = self.current()
+        if not path or self.worker or self.closing:
+            return
+        self.preview_job = PreviewJob(path, self.targets[path], self.options.values())
+        self.preview_job.finished.connect(self.preview_ready)
+        self.preview_job.start()
+
+    def preview_ready(self):
+        job = self.preview_job
+        self.preview_job = None
+        if not job.obsolete and not self.closing:
+            if job.error:
+                self.preview.clear(job.error)
+            else:
+                self.preview_folder = job.folder
+                self.preview.show_pair(job.source, job.output, job.sample, job.settings.get("start", 0))
+        if job.folder is not self.preview_folder and job.folder:
+            job.folder.cleanup()
+        job.deleteLater()
+        if self.closing:
+            self.close()
+
+    def start(self, checked=False, retry=False):
+        if self.worker or not self.current():
+            return
+        self.discard_preview()
+        self.preview.clear("Converting files…")
+        self.last_folder = self.destination()
+        jobs = []
+        for path in self.paths:
+            if retry and path not in self.failed:
+                continue
+            target = self.targets[path]
+            self.options.load(kind(path), target, self.settings[path])
+            jobs.append((path, target, self.options.values()))
+        self.options.load(kind(self.current()), self.targets[self.current()], self.settings[self.current()])
+        self.open_btn.setEnabled(False)
+        self.retry_btn.hide()
+        self.cancel_btn.show()
+        self.cancel_btn.setEnabled(True)
+        mode = self.operation.currentData()
+        self.progress.setRange(0, 1 if mode else len(jobs))
+        self.progress.setValue(0)
+        for widget in (self.input_card, self.output_card, self.browse_btn, self.paste_btn):
+            widget.setEnabled(False)
+        self.worker = Batch(jobs, self.last_folder, mode)
+        self.worker.started_file.connect(self.status.setText)
         self.worker.result.connect(self.record)
         self.worker.finished.connect(self.finished)
         self.worker.start()
 
+    def cancel(self):
+        if self.worker:
+            self.worker.requestInterruption()
+            self.cancel_btn.setEnabled(False)
+            self.status.setText("Cancelling…")
+
     def record(self, index, success, message):
-        self.successes += int(success)
         self.progress.setValue(index)
         self.log.appendPlainText(message)
 
     def finished(self):
-        self.worker.deleteLater()
+        job = self.worker
         self.worker = None
-        self.input_card.setEnabled(True)
-        self.output_card.setEnabled(True)
+        self.failed = job.failed
+        self.retry_btn.setVisible(bool(self.failed) and not job.mode)
+        self.cancel_btn.hide()
+        for widget in (self.input_card, self.output_card, self.browse_btn, self.paste_btn):
+            widget.setEnabled(True)
         self.open_btn.setEnabled(self.last_folder.is_dir())
-        self.status.setText(f"Completed · {self.successes} succeeded, {len(self.paths) - self.successes} failed")
+        status = "Cancelled" if job.cancelled else "Completed"
+        self.status.setText(f"{status} · {len(job.outputs)} succeeded, {len(job.failed)} failed")
+        job.deleteLater()
+        self.schedule_preview()
 
     def open_folder(self):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.last_folder))):
             self.log.appendPlainText("Failed · The output folder could not be opened.")
 
     def closeEvent(self, event):
-        if self.worker is not None:
-            self.status.setText("Please wait for the current batch to finish before closing.")
+        if self.worker:
+            self.status.setText("Cancel the batch or wait for it to finish before closing.")
             event.ignore()
-        else:
-            event.accept()
+            return
+        self.closing = True
+        self.discard_preview()
+        if self.preview_job:
+            event.ignore()
+            return
+        self.clipboard_dir.cleanup()
+        event.accept()
 

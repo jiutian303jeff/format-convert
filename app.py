@@ -19,6 +19,7 @@ def main():
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "app.ico")))
     window = Window()
     window.show()
+    window.add_files([Path(arg) for arg in sys.argv[1:] if Path(arg).is_file()])
     return app.exec()
 
 

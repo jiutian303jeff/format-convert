@@ -15,7 +15,7 @@ try {
     Run-Python -m unittest discover -s tests -v
     if (-not (Test-Path -LiteralPath 'assets\app.ico')) { Run-Python tools\generate_icon.py }
     Run-Python tools\collect_notices.py
-    Run-Python -m PyInstaller --noconfirm --clean --onedir --windowed --name FormatConvert --icon assets/app.ico --add-data 'assets/app.ico:assets' --add-data 'build/notices:notices' --add-data 'assets/u2netp.onnx:assets' --collect-binaries onnxruntime --collect-all imageio_ffmpeg --collect-all pypdfium2_raw --collect-data docx app.py
+    Run-Python -m PyInstaller --noconfirm --clean --onedir --windowed --name FormatConvert --icon assets/app.ico --add-data 'assets/app.ico:assets' --add-data 'build/notices:notices' --add-data 'assets/u2netp.onnx:assets' --collect-binaries onnxruntime --collect-binaries rawpy --collect-all imageio_ffmpeg --collect-all pypdfium2_raw --collect-data docx app.py
     New-Item -ItemType Directory -Path release -Force | Out-Null
     Run-Python -m zipfile -c release/FormatConvert-Portable.zip dist/FormatConvert
     if ($PortableOnly) { Write-Host 'Portable application is in dist\FormatConvert.'; return }

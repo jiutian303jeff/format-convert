@@ -9,7 +9,7 @@ OUTPUT = ROOT / "build" / "notices"
 PACKAGES = ("PyQt6", "PyQt6-Qt6", "PyQt6-sip", "pillow", "python-docx", "lxml",
             "markdown-it-py", "mdurl", "pypdfium2", "typing_extensions", "pyinstaller",
             "imageio-ffmpeg", "pillow-heif", "resvg-py", "vtracer", "numpy",
-            "onnxruntime", "flatbuffers", "protobuf")
+            "onnxruntime", "flatbuffers", "protobuf", "rawpy")
 
 
 def main():
